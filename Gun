@@ -1,0 +1,590 @@
+import cv2
+import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+import numpy as np
+import math
+import urllib.request
+import os
+
+# ==============================================================================
+# 1. TU DONG TAI MO HINH NHAN DIEN KHUON MAT NEU CHUA CO
+# ==============================================================================
+hand_model_path = 'hand_landmarker.task'
+face_model_path = 'face_landmarker.task'
+
+if not os.path.exists(face_model_path):
+    print("Dang tai mo hinh FaceLandmarker (chi tai 1 lan duy nhat)...")
+    url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+    urllib.request.urlretrieve(url, face_model_path)
+    print("Tai xong face_landmarker.task!")
+
+# Khoi tao HandLandmarker (2 tay: Tay phai cam sung, Tay trai cam bang dan)
+hand_base = python.BaseOptions(model_asset_path=hand_model_path)
+hand_options = vision.HandLandmarkerOptions(
+    base_options=hand_base,
+    running_mode=vision.RunningMode.VIDEO,
+    num_hands=2,
+    min_hand_detection_confidence=0.65,
+    min_hand_presence_confidence=0.65,
+    min_tracking_confidence=0.65
+)
+hand_detector = vision.HandLandmarker.create_from_options(hand_options)
+
+# Khoi tao FaceLandmarker (Theo doi goc quay dau trong pham vi 180 do)
+face_base = python.BaseOptions(model_asset_path=face_model_path)
+face_options = vision.FaceLandmarkerOptions(
+    base_options=face_base,
+    running_mode=vision.RunningMode.VIDEO,
+    num_faces=1,
+    min_face_detection_confidence=0.6,
+    min_face_presence_confidence=0.6,
+    min_tracking_confidence=0.6
+)
+face_detector = vision.FaceLandmarker.create_from_options(face_options)
+
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (5, 9), (9, 10), (10, 11), (11, 12),
+    (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20),
+    (0, 17)
+]
+
+# ==============================================================================
+# 2. MO HINH SUNG LUC 3D TO MAU KHOI DAC (TACTICAL PISTOL)
+# ==============================================================================
+gun_vertices = np.array([
+    # Than truot tren (Slide) - Mau bac titan (0 - 7)
+    [-0.12, -0.16, -0.75], [0.12, -0.16, -0.75], [0.13, 0.0, -0.75], [-0.13, 0.0, -0.75],
+    [-0.10, -0.14, 1.05],  [0.10, -0.14, 1.05],  [0.11, 0.0, 1.05],  [-0.11, 0.0, 1.05],
+    # Khung duoi (Lower Frame) - Mau xam thep toi (8 - 15)
+    [-0.12, 0.0, -0.70],   [0.12, 0.0, -0.70],   [0.12, 0.14, -0.65], [-0.12, 0.14, -0.65],
+    [-0.10, 0.0, 0.95],    [0.10, 0.0, 0.95],    [0.10, 0.12, 0.95],  [-0.10, 0.12, 0.95],
+    # Bang cam tay (Ergonomic Grip) - Mau nau den (16 - 23)
+    [-0.11, 0.14, -0.62],  [0.11, 0.14, -0.62],  [0.11, 0.14, -0.18], [-0.11, 0.14, -0.18],
+    [-0.11, 0.72, -0.82],  [0.11, 0.72, -0.82],  [0.11, 0.72, -0.35], [-0.11, 0.72, -0.35],
+    # Dau nong sung (Muzzle) - Mau den tuyen (24 - 27)
+    [-0.06, -0.11, 1.15],  [0.06, -0.11, 1.15],  [0.06, -0.02, 1.15], [-0.06, -0.02, 1.15],
+    # Dau ruoi phat quang do (Front Sight) (28 - 29)
+    [0.0, -0.23, 0.98],    [0.0, -0.14, 0.98],
+    # Khe ngam sau phat quang xanh (Rear Sights) (30 - 33)
+    [-0.07, -0.22, -0.68], [-0.07, -0.16, -0.68], [0.07, -0.22, -0.68], [0.07, -0.16, -0.68]
+], dtype=np.float32)
+
+# Danh sach cac mat da giac (chi so dinh, mau BGR)
+gun_faces = [
+    # Than truot tren (Slide)
+    ([0, 1, 5, 4], (210, 210, 215)),   # Mat tren sang
+    ([1, 2, 6, 5], (165, 165, 175)),   # Mat ben phai
+    ([0, 4, 7, 3], (145, 145, 155)),   # Mat ben trai
+    ([0, 3, 2, 1], (120, 120, 130)),   # Mat sau duoi sung
+    ([4, 5, 6, 7], (110, 110, 120)),   # Mat truoc slide
+    # Khung duoi (Frame)
+    ([9, 10, 14, 13], (95, 95, 105)),  # Ben phai khung
+    ([8, 12, 15, 11], (80, 80, 90)),   # Ben trai khung
+    ([11, 10, 14, 15], (65, 65, 75)),  # Mat duoi khung
+    ([12, 13, 14, 15], (70, 70, 80)),  # Mat truoc khung
+    # Bang cam (Grip)
+    ([17, 18, 22, 21], (45, 55, 75)),  # Ben phai bang cam
+    ([16, 20, 23, 19], (35, 45, 65)),  # Ben trai bang cam
+    ([16, 17, 21, 20], (30, 38, 55)),  # Lung bang cam
+    ([18, 19, 23, 22], (40, 48, 68)),  # Mat truoc bang cam
+    ([20, 21, 22, 23], (25, 25, 30)),  # Day bang cam (noi nap dan)
+    # Dau nong sung (Muzzle)
+    ([24, 25, 26, 27], (20, 20, 25))
+]
+
+# ==============================================================================
+# 3. MO HINH BANG DAN 3D (TAY TRAI CAM)
+# ==============================================================================
+mag_vertices = np.array([
+    [-0.09, -0.32, -0.18], [0.09, -0.32, -0.18], [0.09, -0.32, 0.18], [-0.09, -0.32, 0.18],
+    [-0.09, 0.32, -0.24],  [0.09, 0.32, -0.24],  [0.09, 0.32, 0.12],  [-0.09, 0.32, 0.12],
+    # Dau dan vang dong o tren cung (8 - 11)
+    [-0.06, -0.38, -0.12], [0.06, -0.38, -0.12], [0.06, -0.38, 0.12], [-0.06, -0.38, 0.12]
+], dtype=np.float32)
+
+mag_faces = [
+    ([1, 2, 6, 5], (85, 90, 100)),
+    ([0, 4, 7, 3], (70, 75, 85)),
+    ([0, 1, 5, 4], (60, 65, 75)),
+    ([2, 3, 7, 6], (75, 80, 90)),
+    ([4, 5, 6, 7], (40, 40, 45)),
+    ([8, 9, 10, 11], (40, 190, 240)) # Dau dan vang dong
+]
+
+# ==============================================================================
+# 4. HAM CHIEU 3D & TO MAU KHOI DAC (PAINTER'S ALGORITHM)
+# ==============================================================================
+def project_3d_points(points_3d, yaw, pitch, roll, center_x, center_y, z_offset, fov):
+    Ry = np.array([
+        [math.cos(yaw), 0.0, math.sin(yaw)],
+        [0.0, 1.0, 0.0],
+        [-math.sin(yaw), 0.0, math.cos(yaw)]
+    ], dtype=np.float32)
+
+    Rx = np.array([
+        [1.0, 0.0, 0.0],
+        [0.0, math.cos(pitch), -math.sin(pitch)],
+        [0.0, math.sin(pitch), math.cos(pitch)]
+    ], dtype=np.float32)
+
+    Rz = np.array([
+        [math.cos(roll), -math.sin(roll), 0.0],
+        [math.sin(roll), math.cos(roll), 0.0],
+        [0.0, 0.0, 1.0]
+    ], dtype=np.float32)
+
+    R = Rz @ Rx @ Ry
+    pts_2d = []
+    pts_z = []
+
+    for pt in points_3d:
+        rot = R @ pt
+        z_dist = rot[2] + z_offset
+        if z_dist <= 0.2:
+            z_dist = 0.2
+        x_2d = int((rot[0] * fov) / z_dist + center_x)
+        y_2d = int((rot[1] * fov) / z_dist + center_y)
+        pts_2d.append((x_2d, y_2d))
+        pts_z.append(z_dist)
+
+    return pts_2d, pts_z
+
+def render_solid_mesh(canvas, pts_2d, pts_z, faces, border_color=(30, 30, 35)):
+    # Sap xep cac mat tu xa den gan de ve chong len nhau chuan xac
+    face_depths = []
+    for idx, (vert_indices, color) in enumerate(faces):
+        avg_z = sum(pts_z[i] for i in vert_indices) / len(vert_indices)
+        face_depths.append((avg_z, idx))
+    face_depths.sort(reverse=True)
+
+    for _, idx in face_depths:
+        vert_indices, color = faces[idx]
+        poly = np.array([pts_2d[i] for i in vert_indices], dtype=np.int32)
+        cv2.fillPoly(canvas, [poly], color, lineType=cv2.LINE_AA)
+        cv2.polylines(canvas, [poly], isClosed=True, color=border_color, thickness=1, lineType=cv2.LINE_AA)
+
+# ==============================================================================
+# 5. VE TRUONG BAN NGOAI TROI MO RONG 180 DO (OUTDOOR SHOOTING RANGE)
+# ==============================================================================
+def draw_outdoor_range_180(canvas, head_yaw, head_pitch, zoom_factor):
+    h, w, _ = canvas.shape
+    # Duong chan troi thay doi theo goc ngẩng/cui dau
+    horizon_y = int(h * 0.52 - head_pitch * 380 * zoom_factor)
+    horizon_y = max(60, min(h - 60, horizon_y))
+
+    # 1. Bau troi xanh chuyen sac
+    for y in range(0, horizon_y, 4):
+        ratio = y / max(1, horizon_y)
+        b = int(235 - ratio * 35)
+        g = int(175 + ratio * 45)
+        r = int(95 + ratio * 85)
+        cv2.rectangle(canvas, (0, y), (w, min(horizon_y, y + 4)), (b, g, r), -1)
+
+    # Dich chuyen ngang theo goc quay dau (head_yaw trong khoang [-pi/2, +pi/2])
+    pan_x = -head_yaw * 520 * zoom_factor
+
+    # Mat troi & May troi
+    sun_x = int(w * 0.75 + pan_x * 0.6)
+    sun_y = int(horizon_y * 0.28)
+    if -100 < sun_x < w + 100:
+        cv2.circle(canvas, (sun_x, sun_y), 38, (180, 245, 255), -1, lineType=cv2.LINE_AA)
+        cv2.circle(canvas, (sun_x, sun_y), 26, (220, 252, 255), -1, lineType=cv2.LINE_AA)
+
+    clouds = [(-450, 0.25, 1.1), (-120, 0.35, 0.9), (220, 0.22, 1.2), (560, 0.32, 1.0)]
+    for cx_base, cy_ratio, scale in clouds:
+        cx = int(w // 2 + cx_base + pan_x * 0.7)
+        cy = int(horizon_y * cy_ratio)
+        if -150 < cx < w + 150:
+            r_c = int(26 * scale)
+            cv2.circle(canvas, (cx, cy), r_c, (245, 248, 252), -1, lineType=cv2.LINE_AA)
+            cv2.circle(canvas, (cx + r_c, cy + 4), int(r_c * 0.8), (245, 248, 252), -1, lineType=cv2.LINE_AA)
+            cv2.circle(canvas, (cx - r_c, cy + 5), int(r_c * 0.75), (245, 248, 252), -1, lineType=cv2.LINE_AA)
+
+    # 2. Day nui trung diep trai dai 180 do
+    mountain_pts = [[0, horizon_y]]
+    for x_world in range(-1200, 1201, 80):
+        sx = int(w // 2 + x_world + pan_x * 0.85)
+        peak_h = 55 + 45 * math.sin(x_world * 0.008) + 25 * math.cos(x_world * 0.021)
+        sy = int(horizon_y - max(15, peak_h))
+        mountain_pts.append([sx, sy])
+    mountain_pts.append([w, horizon_y])
+    cv2.fillPoly(canvas, [np.array(mountain_pts, dtype=np.int32)], (145, 125, 110), lineType=cv2.LINE_AA)
+
+    # 3. Tham co xanh ngoai troi
+    for y in range(horizon_y, h, 4):
+        ratio = (y - horizon_y) / max(1, h - horizon_y)
+        b = int(42 + ratio * 15)
+        g = int(115 + ratio * 45)
+        r = int(48 + ratio * 22)
+        cv2.rectangle(canvas, (0, y), (w, min(h, y + 4)), (b, g, r), -1)
+
+    # 4. Hang rao go chan cuoi bai tap ban
+    fence_y = horizon_y + 12
+    cv2.line(canvas, (0, fence_y), (w, fence_y), (45, 75, 115), 4)
+    cv2.line(canvas, (0, fence_y + 12), (w, fence_y + 12), (45, 75, 115), 3)
+    for x_world in range(-1200, 1201, 90):
+        px = int(w // 2 + x_world + pan_x)
+        if -20 < px < w + 20:
+            cv2.line(canvas, (px, fence_y - 8), (px, fence_y + 24), (35, 60, 95), 5)
+
+    return horizon_y, pan_x
+
+# ==============================================================================
+# 6. KHOI TAO BIEN TRANG THAI & BIA TAP BAN 180 DO
+# ==============================================================================
+cap = cv2.VideoCapture(0)
+timestamp_ms = 0
+
+# Bia tap ban dat tai cac goc phuong vi khac nhau (-450 den +450) de quay dau tim ban
+targets = [
+    {"world_x": -340.0, "y_offset": 35, "speed": 1.8,  "radius": 28, "hit_timer": 0},
+    {"world_x": 0.0,    "y_offset": 48, "speed": -2.2, "radius": 26, "hit_timer": 0},
+    {"world_x": 340.0,  "y_offset": 30, "speed": 2.0,  "radius": 28, "hit_timer": 0}
+]
+
+# Bien lam muot chuyen dong
+smooth_yaw, smooth_pitch, smooth_roll = 0.0, 0.0, 0.0
+smooth_tx, smooth_ty = 360.0, 310.0
+smooth_ads = 0.0
+
+smooth_myaw, smooth_mpitch, smooth_mroll = 0.0, 0.0, 0.0
+smooth_mtx, smooth_mty = 140.0, 380.0
+
+smooth_head_yaw, smooth_head_pitch = 0.0, 0.0
+
+# Co che ban sung & bang dan 6 vien
+MAX_AMMO = 6
+ammo = MAX_AMMO
+trigger_pulled = False
+recoil_pitch = 0.0
+recoil_z = 0.0
+muzzle_flash_frames = 0
+reload_banner_frames = 0
+score = 0
+
+# Nguong khoang cach tay phai:
+# Dua tay LAI GAN MAN HINH/CAMERA (hand_size lon >= 0.25) -> Ke mat ngam (ADS 100%)
+# Keo tay LAI GAN MAT BAN / XA CAMERA (hand_size nho <= 0.16) -> Cam tu nhien (Hip-fire 0%)
+HAND_NEAR_CAM_SIZE = 0.25
+HAND_FAR_CAM_SIZE  = 0.16
+
+TRIGGER_CLOSE_RATIO = 0.38
+TRIGGER_OPEN_RATIO  = 0.46
+
+# ==============================================================================
+# 7. VONG LAP CHINH
+# ==============================================================================
+while cap.isOpened():
+    success, frame = cap.read()
+    if not success:
+        break
+
+    # Lat guong khung hinh de thao tac tu nhien
+    frame = cv2.flip(frame, 1)
+    h, w, _ = frame.shape
+
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+    timestamp_ms += 33
+
+    hand_result = hand_detector.detect_for_video(mp_image, timestamp_ms)
+    face_result = face_detector.detect_for_video(mp_image, timestamp_ms)
+
+    vr_w, vr_h = 640, 480
+    vr_screen = np.zeros((vr_h, vr_w, 3), dtype=np.uint8)
+
+    # Khoi tao day du gia tri mac dinh moi khung hinh (tranh moi loi NameError)
+    target_yaw, target_pitch, target_roll = 0.0, 0.0, 0.0
+    target_tx, target_ty = 360.0, 310.0
+    target_ads = 0.0
+
+    target_mag_yaw, target_mag_pitch, target_mag_roll = 0.0, 0.0, 0.0
+    target_mag_tx, target_mag_ty = 140.0, 390.0
+
+    target_head_yaw, target_head_pitch = 0.0, 0.0
+
+    right_hand_detected = False
+    left_hand_detected = False
+    just_fired = False
+
+    # --------------------------------------------------------------------------
+    # A. THEO DOI KHUON MAT (HEAD TRACKING GIOI HAN 180 DO: [-90, +90])
+    # --------------------------------------------------------------------------
+    if face_result.face_landmarks:
+        face_lms = face_result.face_landmarks[0]
+        nose = face_lms[1]
+        left_cheek = face_lms[234]
+        right_cheek = face_lms[454]
+        forehead = face_lms[10]
+        chin = face_lms[152]
+
+        face_width = max(0.01, abs(right_cheek.x - left_cheek.x))
+        face_center_x = (left_cheek.x + right_cheek.x) / 2.0
+        yaw_ratio = (nose.x - face_center_x) / (face_width * 0.5)
+        raw_head_yaw = yaw_ratio * 1.45
+
+        # KHOA CUNG PHAM VI QUAY MAT TRONG 180 DO (-pi/2 den +pi/2)
+        target_head_yaw = max(-math.pi / 2.0, min(math.pi / 2.0, raw_head_yaw))
+
+        face_height = max(0.01, abs(chin.y - forehead.y))
+        face_center_y = (forehead.y + chin.y) / 2.0
+        pitch_ratio = (nose.y - face_center_y) / (face_height * 0.5)
+        target_head_pitch = max(-0.45, min(0.45, -(pitch_ratio - 0.12) * 0.9))
+
+        # Ve diem mui & ma len cua so camera
+        cv2.circle(frame, (int(nose.x * w), int(nose.y * h)), 5, (255, 255, 0), -1)
+
+    # --------------------------------------------------------------------------
+    # B. NHAN DIEN 2 BAN TAY (DA DAO NHAN CHUAN XAC SAU KHI LAT GUONG)
+    # --------------------------------------------------------------------------
+    if hand_result.hand_landmarks and hand_result.handedness:
+        for idx, hand_landmarks in enumerate(hand_result.hand_landmarks):
+            # Do anh da cv2.flip(frame, 1):
+            # Nhãn "Left" tuong ung TAY PHAI that cua ban -> Cam Sung
+            # Nhãn "Right" tuong ung TAY TRAI that cua ban -> Cam Bang Dan
+            label = hand_result.handedness[idx][0].category_name
+            is_right_hand = (label == "Left")
+
+            points = [(int(lm.x * w), int(lm.y * h)) for lm in hand_landmarks]
+            bone_color = (0, 255, 0) if is_right_hand else (0, 165, 255)
+            for start_i, end_i in HAND_CONNECTIONS:
+                cv2.line(frame, points[start_i], points[end_i], bone_color, 2)
+            for pt in points:
+                cv2.circle(frame, pt, 3, (255, 255, 255), -1)
+
+            index_mcp = hand_landmarks[5]
+            index_pip = hand_landmarks[6]
+            index_tip = hand_landmarks[8]
+            middle_mcp = hand_landmarks[9]
+            middle_pip = hand_landmarks[10]
+            pinky_mcp = hand_landmarks[17]
+
+            dx_size = (pinky_mcp.x - index_mcp.x) * (w / h)
+            dy_size = (pinky_mcp.y - index_mcp.y)
+            hand_size = max(0.05, math.hypot(dx_size, dy_size))
+
+            dx = pinky_mcp.x - index_mcp.x
+            dy = pinky_mcp.y - index_mcp.y
+            raw_roll = math.atan2(dy, dx) - (math.pi / 2.0)
+            norm_roll = math.atan2(math.sin(raw_roll), math.cos(raw_roll))
+
+            if is_right_hand:
+                # === TAY PHAI: CAM SUNG ===
+                right_hand_detected = True
+                aim_anchor = index_pip
+                cv2.circle(frame, (int(aim_anchor.x * w), int(aim_anchor.y * h)), 8, (0, 0, 255), 2)
+
+                # Dua tay LAI GAN MAN HINH (hand_size lon) -> ADS = 1.0 (Ke mat ngam)
+                # Keo tay LAI GAN MAT BAN / XA MAN HINH (hand_size nho) -> ADS = 0.0
+                raw_ads = (hand_size - HAND_FAR_CAM_SIZE) / (HAND_NEAR_CAM_SIZE - HAND_FAR_CAM_SIZE)
+                target_ads = max(0.0, min(1.0, raw_ads))
+
+                # Di chuyen 1:1 theo tay phai
+                hand_screen_x = aim_anchor.x * vr_w
+                hand_screen_y = aim_anchor.y * vr_h + 40
+
+                target_tx = hand_screen_x * (1.0 - target_ads * 0.45) + (vr_w // 2) * (target_ads * 0.45)
+                target_ty = hand_screen_y * (1.0 - target_ads * 0.45) + (vr_h // 2 + 40) * (target_ads * 0.45)
+
+                norm_x = (aim_anchor.x - 0.5) * 2.0
+                norm_y = (aim_anchor.y - 0.5) * 2.0
+                rot_damp = 1.0 - target_ads * 0.45
+
+                # Goc dat hoi nghieng nhe (-0.18 rad) khi cam tu nhien de luon nhin ro mui sung
+                base_angle_yaw = -0.18 * (1.0 - target_ads)
+                tilt_yaw_boost = -math.sin(norm_roll) * 0.65
+
+                target_roll = norm_roll * (1.0 - target_ads * 0.5)
+                target_yaw = base_angle_yaw + (norm_x * 0.35 * rot_damp) + tilt_yaw_boost
+                target_pitch = -norm_y * 0.4 * rot_damp
+
+                # Kiem tra khep ngon tro de bop co ban
+                dx_trig = (index_tip.x - middle_pip.x) * (w / h)
+                dy_trig = (index_tip.y - middle_pip.y)
+                trigger_ratio = math.hypot(dx_trig, dy_trig) / hand_size
+                cv2.line(frame, points[8], points[10], (0, 255, 255), 2)
+
+                if trigger_ratio < TRIGGER_CLOSE_RATIO:
+                    if not trigger_pulled:
+                        trigger_pulled = True
+                        if ammo > 0:
+                            just_fired = True
+                            ammo -= 1
+                            muzzle_flash_frames = 3
+                            recoil_pitch = 0.16
+                            recoil_z = -0.22
+                elif trigger_ratio > TRIGGER_OPEN_RATIO:
+                    trigger_pulled = False
+
+                ads_pct = int(target_ads * 100)
+                cv2.putText(frame, f"TAY PHAI (SUNG) | Dan: {ammo}/{MAX_AMMO} | Ngam ADS: {ads_pct}%",
+                            (15, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 255, 0), 2)
+            else:
+                # === TAY TRAI: CAM BANG DAN ===
+                left_hand_detected = True
+                target_mag_tx = middle_mcp.x * vr_w
+                target_mag_ty = middle_mcp.y * vr_h
+                target_mag_roll = norm_roll
+                target_mag_yaw = -math.sin(norm_roll) * 0.5
+                target_mag_pitch = (middle_mcp.y - 0.5) * 0.5
+
+                cv2.putText(frame, "TAY TRAI (BANG DAN)",
+                            (15, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (0, 165, 255), 2)
+
+    # --------------------------------------------------------------------------
+    # C. LAM MUOT CHUYEN DONG & HOI PHUC DO GIAT SUNG
+    # --------------------------------------------------------------------------
+    alpha = 0.3
+    smooth_yaw += alpha * (target_yaw - smooth_yaw)
+    smooth_pitch += alpha * (target_pitch - smooth_pitch)
+    smooth_roll += alpha * (target_roll - smooth_roll)
+    smooth_tx += alpha * (target_tx - smooth_tx)
+    smooth_ty += alpha * (target_ty - smooth_ty)
+    smooth_ads += alpha * (target_ads - smooth_ads)
+
+    smooth_myaw += alpha * (target_mag_yaw - smooth_myaw)
+    smooth_mpitch += alpha * (target_mag_pitch - smooth_mpitch)
+    smooth_mroll += alpha * (target_mag_roll - smooth_mroll)
+    smooth_mtx += alpha * (target_mag_tx - smooth_mtx)
+    smooth_mty += alpha * (target_mag_ty - smooth_mty)
+
+    smooth_head_yaw += 0.25 * (target_head_yaw - smooth_head_yaw)
+    smooth_head_pitch += 0.25 * (target_head_pitch - smooth_head_pitch)
+
+    recoil_pitch *= 0.72
+    recoil_z *= 0.72
+
+    # --------------------------------------------------------------------------
+    # D. VE KHUNG CANH TRUONG BAN 180 DO & BIA TAP BAN DI DONG
+    # --------------------------------------------------------------------------
+    zoom_factor = 1.0 + smooth_ads * 0.45
+    horizon_y, pan_x = draw_outdoor_range_180(vr_screen, smooth_head_yaw, smooth_head_pitch, zoom_factor)
+
+    # Tinh toa do 3D cua sung (day FOV ra xa de nhin ro mui sung & khong che tam nhin)
+    z_eye_offset = 3.5 - smooth_ads * 1.15 + recoil_z
+    gun_fov = 410 * zoom_factor
+    gun_2d, gun_z = project_3d_points(
+        gun_vertices, smooth_yaw, smooth_pitch + recoil_pitch, smooth_roll,
+        smooth_tx, smooth_ty, z_eye_offset, gun_fov
+    )
+
+    # Hong tam ngay tren dau ruoi sung
+    aim_x, aim_y = gun_2d[28][0], gun_2d[28][1] - 8
+
+    # Cap nhat va ve 3 bia tap ban
+    for t in targets:
+        t["world_x"] += t["speed"]
+        if t["world_x"] > 460 or t["world_x"] < -460:
+            t["speed"] *= -1
+
+        tx = int(vr_w // 2 + t["world_x"] + pan_x)
+        ty = int(horizon_y + t["y_offset"] * zoom_factor)
+        tr = int(t["radius"] * zoom_factor)
+
+        if -60 < tx < vr_w + 60:
+            # Coc go cam bia & bong do
+            cv2.ellipse(vr_screen, (tx, ty + tr + 18), (tr, 6), 0, 0, 360, (25, 70, 30), -1)
+            cv2.rectangle(vr_screen, (tx - 4, ty), (tx + 4, ty + tr + 18), (40, 65, 100), -1)
+
+            # Vong tron dong tam bia
+            cv2.circle(vr_screen, (tx, ty), tr, (255, 255, 255), -1, lineType=cv2.LINE_AA)
+            cv2.circle(vr_screen, (tx, ty), tr, (40, 40, 40), 2, lineType=cv2.LINE_AA)
+            cv2.circle(vr_screen, (tx, ty), int(tr * 0.68), (0, 0, 230), -1, lineType=cv2.LINE_AA)
+            cv2.circle(vr_screen, (tx, ty), int(tr * 0.36), (255, 255, 255), -1, lineType=cv2.LINE_AA)
+            cv2.circle(vr_screen, (tx, ty), int(tr * 0.16), (0, 0, 230), -1, lineType=cv2.LINE_AA)
+
+            # Kiem tra ban trung bia
+            if just_fired and math.hypot(aim_x - tx, aim_y - ty) <= tr + 6:
+                score += 10
+                t["hit_timer"] = 8
+                t["world_x"] = float(np.random.choice([-380, -180, 180, 380]))
+                t["speed"] *= -1
+
+            if t["hit_timer"] > 0:
+                cv2.line(vr_screen, (tx - 18, ty - 18), (tx + 18, ty + 18), (0, 255, 255), 4)
+                cv2.line(vr_screen, (tx + 18, ty - 18), (tx - 18, ty + 18), (0, 255, 255), 4)
+                t["hit_timer"] -= 1
+
+    # --------------------------------------------------------------------------
+    # E. VE BANG DAN (TAY TRAI) & NAP DAN KHI CHAM VAO BANG SUNG
+    # --------------------------------------------------------------------------
+    if left_hand_detected:
+        mag_2d, mag_z = project_3d_points(
+            mag_vertices, smooth_myaw, smooth_mpitch, smooth_mroll,
+            smooth_mtx, smooth_mty, 3.3, 410
+        )
+        render_solid_mesh(vr_screen, mag_2d, mag_z, mag_faces)
+
+        # Kiem tra cham bang dan vao day bang sung (dinh 20-23) de nap day 6 vien
+        if right_hand_detected:
+            grip_bottom = ((gun_2d[20][0] + gun_2d[22][0]) // 2, (gun_2d[20][1] + gun_2d[22][1]) // 2)
+            mag_top = ((mag_2d[8][0] + mag_2d[10][0]) // 2, (mag_2d[8][1] + mag_2d[10][1]) // 2)
+            if math.hypot(grip_bottom[0] - mag_top[0], grip_bottom[1] - mag_top[1]) < 65 and ammo < MAX_AMMO:
+                ammo = MAX_AMMO
+                reload_banner_frames = 25
+
+    # --------------------------------------------------------------------------
+    # F. VE SUNG LUC 3D TO MAU DAC, DIEM NGAM PHAT QUANG & TIA LUA
+    # --------------------------------------------------------------------------
+    render_solid_mesh(vr_screen, gun_2d, gun_z, gun_faces)
+
+    # Dau ruoi do & khe ngam sau xanh la
+    cv2.line(vr_screen, gun_2d[28], gun_2d[29], (0, 0, 255), 3, lineType=cv2.LINE_AA)
+    cv2.circle(vr_screen, gun_2d[28], 3, (50, 50, 255), -1, lineType=cv2.LINE_AA)
+    cv2.line(vr_screen, gun_2d[30], gun_2d[31], (0, 255, 0), 2, lineType=cv2.LINE_AA)
+    cv2.line(vr_screen, gun_2d[32], gun_2d[33], (0, 255, 0), 2, lineType=cv2.LINE_AA)
+
+    # Hong tam (Crosshair)
+    ch_rad = int(13 * (1.0 - smooth_ads * 0.55))
+    cv2.circle(vr_screen, (aim_x, aim_y), ch_rad, (0, 255, 0), 1, lineType=cv2.LINE_AA)
+    cv2.circle(vr_screen, (aim_x, aim_y), 2, (0, 0, 255), -1, lineType=cv2.LINE_AA)
+
+    # Tia lua dau nong & tia dan bay
+    if muzzle_flash_frames > 0:
+        muzzle_center = ((gun_2d[24][0] + gun_2d[26][0]) // 2, (gun_2d[24][1] + gun_2d[26][1]) // 2)
+        cv2.line(vr_screen, muzzle_center, (aim_x, aim_y), (120, 255, 255), 2, lineType=cv2.LINE_AA)
+        cv2.circle(vr_screen, muzzle_center, 22, (0, 140, 255), -1, lineType=cv2.LINE_AA)
+        cv2.circle(vr_screen, muzzle_center, 10, (255, 255, 255), -1, lineType=cv2.LINE_AA)
+        muzzle_flash_frames -= 1
+
+    # --------------------------------------------------------------------------
+    # G. GIAO DIEN THONG TIN HUD (DIEM SO, LA BAN 180 DO, SO VIEN DAN)
+    # --------------------------------------------------------------------------
+    cv2.putText(vr_screen, f"SCORE: {score}", (15, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, lineType=cv2.LINE_AA)
+
+    # Thanh la ban hien thi goc quay dau (-90 deg den +90 deg)
+    head_deg = int(math.degrees(smooth_head_yaw))
+    bar_x, bar_y, bar_w = vr_w // 2 - 70, 22, 140
+    cv2.rectangle(vr_screen, (bar_x, bar_y - 4), (bar_x + bar_w, bar_y + 4), (50, 50, 50), -1)
+    knob_x = int(bar_x + bar_w // 2 + (smooth_head_yaw / (math.pi / 2.0)) * (bar_w // 2))
+    cv2.circle(vr_screen, (knob_x, bar_y), 6, (0, 255, 180), -1, lineType=cv2.LINE_AA)
+    cv2.putText(vr_screen, f"HEAD: {head_deg} deg", (bar_x + 20, bar_y + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, lineType=cv2.LINE_AA)
+
+    # 6 bieu tuong vien dan goc tren phai
+    for i in range(MAX_AMMO):
+        bx = vr_w - 28 - i * 16
+        by = 16
+        bullet_color = (0, 215, 255) if i < ammo else (70, 70, 70)
+        cv2.rectangle(vr_screen, (bx, by), (bx + 9, by + 22), bullet_color, -1)
+
+    if ammo == 0:
+        cv2.putText(vr_screen, "HET DAN! DUA BANG DAN TAY TRAI VAO BANG SUNG", (95, vr_h - 25),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2, lineType=cv2.LINE_AA)
+    elif reload_banner_frames > 0:
+        cv2.putText(vr_screen, "DA NAP DAY 6 VIEN!", (215, vr_h - 25),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 100), 2, lineType=cv2.LINE_AA)
+        reload_banner_frames -= 1
+
+    cv2.imshow("1. Camera Tracking (Face + 2 Hands)", frame)
+    cv2.imshow("2. VR Outdoor Shooting Range (180 deg)", vr_screen)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
