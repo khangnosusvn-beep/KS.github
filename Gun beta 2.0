@@ -5,6 +5,8 @@ Dieu khien: Tay phai = sung (khep ngon tro de bop co), Tay trai = bang dan.
 Nang cap do hoa: mesh chi tiet + chieu sang Phong/Lambert + phan xa moi truong,
 back-face culling, khu rang cua (supersampling), hoang hon/nui/anh sang mat troi,
 bia kim loai co bong do, hat (tia lua, khoi, vo dan), bloom, vignette, rung man hinh.
+MUOT: luong theo doi tay rieng (khong keo cham ve hinh), bo loc One Euro chong rung,
+      lam muot theo thoi gian thuc (khong phu thuoc FPS).
 Chay thuong:   python ks_vr_realistic.py
 Xem thu 6 anh: python ks_vr_realistic.py --preview
 """
@@ -102,6 +104,24 @@ class Mesh:
     def decal(self, pts, n, mat, bias=-.3):
         idx = self._addv(pts)
         self._face([idx + i for i in range(len(pts))], mat, n=nrm(n), bias=bias)
+    def extrude(self, prof, x0, x1, mat, bias=0.0):
+        """Day da giac (z,y) -> khoi 3D dai theo truc x tu x0 den x1 (dung cho hinh dang nhin tu ben hong)."""
+        n = len(prof)
+        b = self._addv([(x0, y, z) for (z, y) in prof] + [(x1, y, z) for (z, y) in prof])
+        area = sum(prof[i][0] * prof[(i + 1) % n][1] - prof[(i + 1) % n][0] * prof[i][1] for i in range(n))
+        sgn = 1.0 if area > 0 else -1.0
+        for i in range(n):
+            j = (i + 1) % n
+            dz, dy = prof[j][0] - prof[i][0], prof[j][1] - prof[i][1]
+            self._face([b + i, b + j, b + n + j, b + n + i], mat, n=nrm((0, -dz * sgn, dy * sgn)), bias=bias)
+        self._face(list(range(b, b + n)), mat, n=(-1, 0, 0), bias=bias)
+        self._face(list(range(b + n, b + 2 * n)), mat, n=(1, 0, 0), bias=bias)
+    def bar(self, p0, p1, hx, th, mat, bias=0.0):
+        """Thanh day th, noi p0->p1 (z,y), rong 2*hx theo x."""
+        (z0, y0), (z1, y1) = p0, p1
+        L = math.hypot(z1 - z0, y1 - y0) + 1e-9
+        nz, ny = -(y1 - y0) / L * th, (z1 - z0) / L * th
+        self.extrude([(z0 + nz, y0 + ny), (z1 + nz, y1 + ny), (z1 - nz, y1 - ny), (z0 - nz, y0 - ny)], -hx, hx, mat, bias)
     def finalize(self):
         self.V = np.array(self.v, np.float32)
         self.G = np.array(self.g, np.int32)
@@ -169,51 +189,63 @@ G_STATIC, G_SLIDE, G_TRIG = 0, 1, 2
 
 def build_gun(hand=True):
     m = Mesh()
-    # --- Khung + nong ---
     m.group = G_STATIC
-    m.box(0, .04, .22, .098, .06, .83, 'frame')
-    m.box(0, -.095, 1.04, .05, .04, .15, 'blued')
-    # --- Bao ve cuoc + bang cam ---
-    m.box(0, .19, .42, .024, .09, .02, 'frame')
-    m.box(0, .27, .12, .024, .012, .32, 'frame')
-    hxA, hxB = .097, .092
-    A = [(-hxA, .10, -.58), (hxA, .10, -.58), (hxA, .10, -.10), (-hxA, .10, -.10)]
-    B = [(-hxB, .70, -.76), (hxB, .70, -.76), (hxB, .70, -.30), (-hxB, .70, -.30)]
-    m.hexa(A, B, 'black')
+    # --- Khung (dust cover + ray) ---
+    m.extrude([(-.60, -.02), (1.05, -.02), (1.05, .05), (.70, .10), (-.60, .10)], -.092, .092, 'frame')
+    # --- Nong sung lo ra ngoai thanh truot ---
+    m.box(0, -.09, 1.045, .045, .04, .155, 'blued')
+    m.box(0, -.09, 1.185, .052, .046, .012, 'steel_d', -.1)          # mieng chup dau nong
+    # --- Bao ve co cong ---
+    arc = [(.66, .09), (.62, .19), (.52, .262), (.36, .288), (.16, .288), (.02, .262), (-.10, .215)]
+    for a, b in zip(arc[:-1], arc[1:]):
+        m.bar(a, b, .022, .013, 'frame')
+    # --- Bang cam (co duoi beavertail + uon cong) ---
+    gprof = [(-.62, .00), (-.66, .06), (-.65, .12), (-.69, .30), (-.74, .50), (-.79, .70), (-.78, .745),
+             (-.27, .745), (-.26, .70), (-.20, .45), (-.14, .27), (-.10, .12), (-.10, .00)]
+    m.extrude(gprof, -.097, .097, 'black')
+    m.box(0, .757, -.53, .098, .012, .26, 'blued')                    # de bang dan
     def gp(t, u, side, lift=.003):
-        y = .10 + .6 * t
-        zb, zf = -.58 - .18 * t, -.10 - .20 * t
-        return (side * (hxA + (hxB - hxA) * t + lift), y, zb + (zf - zb) * u)
+        y = .17 + .50 * t
+        zb, zf = -.62 - .13 * t, -.16 - .07 * t
+        return (side * (.097 + lift), y, zb + (zf - zb) * u)
     for side in (1, -1):
-        m.decal([gp(.07, .10, side), gp(.07, .90, side), gp(.92, .90, side), gp(.92, .10, side)], (side, 0, 0), 'wood', -.2)
+        m.decal([gp(0, .08, side), gp(0, .92, side), gp(1, .92, side), gp(1, .08, side)], (side, 0, 0), 'wood', -.2)
         for k in range(8):
-            t0 = .12 + k * .1
-            m.decal([gp(t0, .12, side, .004), gp(t0, .88, side, .004), gp(t0 + .035, .88, side, .004), gp(t0 + .035, .12, side, .004)], (side, 0, 0), 'wood_d', -.25)
-    A2 = [(-.092, .70, -.76), (.092, .70, -.76), (.092, .70, -.30), (-.092, .70, -.30)]
-    B2 = [(-.098, .745, -.79), (.098, .745, -.79), (.098, .745, -.27), (-.098, .745, -.27)]
-    m.hexa(A2, B2, 'blued')
+            t0 = .06 + k * .115
+            m.decal([gp(t0, .12, side, .004), gp(t0, .88, side, .004), gp(t0 + .04, .88, side, .004), gp(t0 + .04, .12, side, .004)], (side, 0, 0), 'wood_d', -.25)
+        m.decal([gp(.46, .4, side, .005), gp(.46, .6, side, .005), gp(.54, .6, side, .005), gp(.54, .4, side, .005)], (side, 0, 0), 'steel_d', -.3)
+    m.box(-.105, .02, .20, .012, .014, .12, 'steel_d', -.2)           # can khoa nong (trai)
+    m.box(-.108, .04, -.40, .010, .025, .06, 'steel_d', -.2)          # chot an toan (trai)
+    m.box(.100, .20, -.17, .012, .020, .030, 'steel_d', -.2)          # nut nha bang dan (phai)
+    m.box(0, -.115, -.655, .02, .03, .025, 'blued', -.6)              # bua
     # --- Thanh truot (tu lui khi bat) ---
     m.group = G_SLIDE
-    m.box(0, -.07, .25, .115, .05, .87, 'steel')
-    A = [(-.085, -.17, -.62), (.085, -.17, -.62), (.085, -.17, 1.12), (-.085, -.17, 1.12)]
-    B = [(-.115, -.12, -.62), (.115, -.12, -.62), (.115, -.12, 1.12), (-.115, -.12, 1.12)]
-    m.hexa(A, B, 'steel')
+    m.extrude([(-.62, -.125), (1.12, -.125), (1.12, -.04), (.95, -.02), (-.62, -.02)], -.108, .108, 'steel')
+    A = [(-.082, -.17, -.54), (.082, -.17, -.54), (.082, -.17, 1.06), (-.082, -.17, 1.06)]
+    B = [(-.108, -.125, -.62), (.108, -.125, -.62), (.108, -.125, 1.12), (-.108, -.125, 1.12)]
+    m.hexa(A, B, 'steel', -.1)
+    xs = .1095
     for side in (1, -1):
         for k in range(8):
             z0 = -.56 + k * .046
-            m.decal([(side * .1153, -.115, z0), (side * .1153, -.115, z0 + .016), (side * .1153, -.03, z0 + .016), (side * .1153, -.03, z0)], (side, 0, 0), 'blued', -.3)
-        m.decal([(side * .1153, -.112, .15), (side * .1153, -.112, .55), (side * .1153, -.05, .55), (side * .1153, -.05, .15)], (side, 0, 0), 'black', -.3)
-    m.decal([(.1156, -.09, .20), (.1156, -.09, .32), (.1156, -.062, .32), (.1156, -.062, .20)], (1, 0, 0), 'brass', -.35)
-    m.box(0, -.196, 1.03, .012, .026, .03, 'blued', -1.2)
-    m.decal([(-.006, -.208, .999), (.006, -.208, .999), (.006, -.19, .999), (-.006, -.19, .999)], (0, 0, -1), 'white', -1.4)
-    for sx in (-.055, .055):
-        m.box(sx, -.185, -.52, .03, .016, .045, 'blued', -1.2)
-        m.decal([(sx - .008, -.2, -.566), (sx + .008, -.2, -.566), (sx + .008, -.182, -.566), (sx - .008, -.182, -.566)], (0, 0, -1), 'white', -1.4)
-    m.box(0, -.115, -.655, .02, .03, .025, 'blued', -.6)
+            m.decal([(side * xs, -.12, z0), (side * xs, -.12, z0 + .016), (side * xs, -.03, z0 + .016), (side * xs, -.03, z0)], (side, 0, 0), 'blued', -.3)
+        for k in range(5):
+            z0 = .74 + k * .045
+            m.decal([(side * xs, -.12, z0), (side * xs, -.12, z0 + .014), (side * xs, -.03, z0 + .014), (side * xs, -.03, z0)], (side, 0, 0), 'blued', -.3)
+    m.decal([(xs, -.118, .12), (xs, -.118, .56), (xs, -.05, .56), (xs, -.05, .12)], (1, 0, 0), 'black', -.3)       # cua thoat vo dan
+    m.decal([(xs + .0003, -.100, .30), (xs + .0003, -.100, .55), (xs + .0003, -.078, .55), (xs + .0003, -.078, .30)], (1, 0, 0), 'steel_d', -.35)
+    m.decal([(xs + .0003, -.098, .16), (xs + .0003, -.098, .29), (xs + .0003, -.064, .29), (xs + .0003, -.064, .16)], (1, 0, 0), 'brass', -.38)
+    fs = [(.98, -.17), (.995, -.215), (1.07, -.215), (1.09, -.17)]            # mam ngam truoc dang doc
+    m.extrude(fs, -.011, .011, 'blued', -1.2)
+    def fpt(s, x): return (x, -.17 - .045 * s, .98 + .015 * s - .001)
+    m.decal([fpt(.3, -.005), fpt(.3, .005), fpt(.75, .005), fpt(.75, -.005)], (0, -.3, -1), 'white', -1.4)
+    for sx in (-.055, .055):                                                  # khe ngam sau
+        m.box(sx, -.19, -.495, .03, .02, .045, 'blued', -1.2)
+        m.decal([(sx - .008, -.205, -.5415), (sx + .008, -.205, -.5415), (sx + .008, -.185, -.5415), (sx - .008, -.185, -.5415)], (0, 0, -1), 'white', -1.4)
     # --- Co sung ---
     m.group = G_TRIG
-    m.box(0, .14, .14, .012, .06, .014, 'steel_d')
-    # --- Gang tay (FPS hand) ---
+    m.extrude([(.15, .09), (.20, .09), (.215, .205), (.17, .205)], -.011, .011, 'steel_d')
+    # --- Gang tay ---
     if hand:
         m.group = G_STATIC
         A = [(-.115, .03, -.84), (.115, .03, -.84), (.115, .03, -.56), (-.115, .03, -.56)]
@@ -222,7 +254,7 @@ def build_gun(hand=True):
         for k in range(1, 6):
             t = k / 6.0
             y, z = .03 + .65 * t, -.84 - .14 * t
-            n = nrm((0, -.14, -.65)); o = n * .004
+            o = nrm((0, -.14, -.65)) * .004
             m.decal([(-.114 + o[0], y - .012 + o[1], z + o[2]), (.114 + o[0], y - .012 + o[1], z + o[2]),
                      (.114 + o[0], y + .012 + o[1], z + .003 + o[2]), (-.114 + o[0], y + .012 + o[1], z + .003 + o[2])],
                     (0, -.14, -.65), 'glove_d', -.3)
@@ -235,8 +267,8 @@ def build_gun(hand=True):
         B = [(-.105, 1.05, -1.30), (.105, 1.05, -1.30), (.105, 1.05, -1.06), (-.105, 1.05, -1.06)]
         m.hexa(A, B, 'sleeve')
     m.finalize()
-    m.pts = {'sight': (0, -.222, 1.03), 'muzzle': (0, -.095, 1.19),
-             'eject': (.12, -.075, .30), 'grip_bottom': (0, .745, -.53)}
+    m.pts = {'sight': (0, -.218, 1.035), 'muzzle': (0, -.09, 1.2),
+             'eject': (.115, -.085, .33), 'grip_bottom': (0, .745, -.53)}
     return m
 
 def build_mag(hand=True):
@@ -401,10 +433,10 @@ class FX:
         self.spark(x, y, 22, 6, 18, .3)
         self.p.append(dict(k='ring', x=x, y=y, vx=0, vy=0, life=12, max=12, g=0))
         self.p.append(dict(k='text', x=x, y=y - 10, vx=0, vy=-1.1, life=34, max=34, g=0, s='+%d' % score))
-    def draw(self, c):
+    def draw(self, c, k=1.0):
         keep = []
         for p in self.p:
-            p['x'] += p['vx']; p['y'] += p['vy']; p['vy'] += p['g']; p['life'] -= 1
+            p['x'] += p['vx'] * k; p['y'] += p['vy'] * k; p['vy'] += p['g'] * k; p['life'] -= k
             if p['life'] <= 0:
                 continue
             keep.append(p)
@@ -414,7 +446,7 @@ class FX:
             elif p['k'] == 'smoke':
                 blit_soft(c, X, Y, (p['r'] + (1 - f) * 22) * SS, (170, 170, 175), .30 * f)
             elif p['k'] == 'case':
-                p['a'] += p['va']
+                p['a'] += p['va'] * k
                 ca, sa = math.cos(p['a']), math.sin(p['a'])
                 pts = np.array([[X + (dx * ca - dy * sa) * SS, Y + (dx * sa + dy * ca) * SS] for dx, dy in ((-4, -1.6), (4, -1.6), (4, 1.6), (-4, 1.6))], np.int32)
                 cv2.fillPoly(c, [pts], (50, 150, 215), cv2.LINE_AA)
@@ -526,7 +558,7 @@ def render_scene(st, targets, fx, gp):
     offs[G_SLIDE, 2] = -.22 * st['slide']
     offs[G_TRIG, 2] = -.05 * st['trig']
     render_mesh(canvas, GUN, gun_pose(st), offs)
-    fx.draw(canvas)
+    fx.draw(canvas, st.get('k', 1.0))
     if st['flash'] > 0:
         f = st['flash'] / 3.0
         mx, my = int(gp['muzzle'][0] * SS), int(gp['muzzle'][1] * SS)
@@ -593,7 +625,41 @@ HAND_CONNECTIONS = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 
 HAND_FAR_SIZE, HAND_NEAR_SIZE = 0.18, 0.27          # tay GAN camera -> ADS cao
 TRIGGER_CLOSE_RATIO, TRIGGER_OPEN_RATIO = 0.38, 0.46
 
-def main():
+# ===================== CHUONG TRINH CHINH (da luong: theo doi tay || ve do hoa) =====================
+import threading, queue
+
+class OneEuro:
+    """Bo loc One Euro: lam mut manh khi tay dung yen, gan nhu khong tre khi tay di chuyen nhanh."""
+    def __init__(self, mc=1.5, beta=.02, dc=1.0):
+        self.mc, self.beta, self.dc, self.x, self.dx, self.t = mc, beta, dc, None, 0., None
+    @staticmethod
+    def _a(cut, dt):
+        return 1.0 / (1.0 + (1.0 / (2 * math.pi * cut)) / dt)
+    def __call__(self, x, t):
+        if self.x is None:
+            self.x, self.t = x, t
+            return x
+        dt = max(1e-3, t - self.t); self.t = t
+        self.dx += self._a(self.dc, dt) * ((x - self.x) / dt - self.dx)
+        self.x += self._a(self.mc + self.beta * abs(self.dx), dt) * (x - self.x)
+        return self.x
+
+FILTER_CFG = dict(tx=(1.2, .03), ty=(1.2, .03), ltx=(1.2, .03), lty=(1.2, .03),
+                  yaw=(1.5, 2.5), pitch=(1.5, 2.5), roll=(1.5, 2.5), lyaw=(1.5, 2.5), lpitch=(1.5, 2.5), lroll=(1.5, 2.5),
+                  ads=(1.0, 1.5))
+
+def default_tgt():
+    return dict(yaw=0., pitch=0., roll=0., tx=VW // 2, ty=VH // 2 + 80, ads=0.,
+                lyaw=0., lpitch=0., lroll=0., ltx=150, lty=360)
+
+class Shared:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.tgt, self.right, self.left, self.trigger = default_tgt(), False, False, False
+        self.frame, self.events, self.stop = None, queue.Queue(), False
+
+def tracker(sh):
+    """Luong rieng: doc webcam + MediaPipe + loc nhieu. Khong lam cham vong lap ve."""
     import mediapipe as mp
     from mediapipe.tasks import python
     from mediapipe.tasks.python import vision
@@ -602,25 +668,24 @@ def main():
         running_mode=vision.RunningMode.VIDEO, num_hands=2,
         min_hand_detection_confidence=0.7, min_hand_presence_confidence=0.7, min_tracking_confidence=0.7)
     detector = vision.HandLandmarker.create_from_options(options)
-
     cap = cv2.VideoCapture(0)
-    st, fx, targets = new_state(), FX(), default_targets()
+    try:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except Exception:
+        pass
+    filt = {k: OneEuro(*FILTER_CFG[k]) for k in FILTER_CFG}
     trigger_pulled, last_ts, t0 = False, 0, time.time()
-    alpha = 0.3
-
-    while cap.isOpened():
+    while not sh.stop and cap.isOpened():
         ok, frame = cap.read()
         if not ok:
             break
         frame = cv2.flip(frame, 1)
         h, w, _ = frame.shape
+        now = time.time() - t0
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        last_ts = max(last_ts + 1, int((time.time() - t0) * 1000))
+        last_ts = max(last_ts + 1, int(now * 1000))
         result = detector.detect_for_video(mp_image, last_ts)
-
-        tgt = dict(yaw=0., pitch=0., roll=0., tx=VW // 2, ty=VH // 2 + 80, ads=0.,
-                   lyaw=0., lpitch=0., lroll=0., ltx=150, lty=360)
-        right_det = left_det = just_fired = False
+        tgt, right_det, left_det = default_tgt(), False, False
 
         if result.hand_landmarks and result.handedness:
             for idx, lms in enumerate(result.hand_landmarks):
@@ -635,7 +700,6 @@ def main():
                 index_mcp, index_pip, index_tip = lms[5], lms[6], lms[8]
                 middle_mcp, middle_pip, pinky_mcp = lms[9], lms[10], lms[17]
                 hand_size = max(0.05, math.hypot((pinky_mcp.x - index_mcp.x) * (w / h), pinky_mcp.y - index_mcp.y))
-
                 if is_right:
                     right_det = True
                     anchor = index_pip
@@ -647,23 +711,18 @@ def main():
                     tgt['ty'] = sy * (1 - ads * .45) + (VH // 2 + 55) * (ads * .45)
                     raw = math.atan2(pinky_mcp.y - index_mcp.y, pinky_mcp.x - index_mcp.x) - math.pi / 2
                     tgt['roll'] = math.atan2(math.sin(raw), math.cos(raw))
-                    boost = -math.sin(tgt['roll']) * .85
                     damp = 1 - ads * .45
-                    tgt['yaw'] = (((anchor.x - .5) * 2) * .45 + boost) * damp
+                    tgt['yaw'] = (((anchor.x - .5) * 2) * .45 - math.sin(tgt['roll']) * .85) * damp
                     tgt['pitch'] = -((anchor.y - .5) * 2) * .45 * damp
                     ratio = math.hypot((index_tip.x - middle_pip.x) * (w / h), index_tip.y - middle_pip.y) / hand_size
                     cv2.line(frame, pts[8], pts[10], (0, 255, 255), 2)
                     if ratio < TRIGGER_CLOSE_RATIO:
                         if not trigger_pulled:
                             trigger_pulled = True
-                            if st['ammo'] > 0:
-                                st['ammo'] -= 1; just_fired = True
-                                st['flash'], st['recoil_pitch'], st['recoil_z'] = 3, .16, -.25
-                                st['slide'], st['shake'] = 1., 3.5
+                            sh.events.put('fire')
                     elif ratio > TRIGGER_OPEN_RATIO:
                         trigger_pulled = False
-                    cv2.putText(frame, "TAY PHAI (SUNG) | Dan: %d/%d | ADS: %d%%" % (st['ammo'], st['max_ammo'], int(ads * 100)),
-                                (15, 30), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 0), 2)
+                    cv2.putText(frame, "TAY PHAI (SUNG) | ADS: %d%%" % int(ads * 100), (15, 30), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 255, 0), 2)
                 else:
                     left_det = True
                     cv2.circle(frame, (int(middle_mcp.x * w), int(middle_mcp.y * h)), 8, (255, 255, 0), 2)
@@ -673,52 +732,77 @@ def main():
                     tgt['lyaw'] = -math.sin(tgt['lroll']) * .5
                     tgt['lpitch'] = .15
                     cv2.putText(frame, "TAY TRAI (BANG DAN)", (15, 60), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 200, 255), 2)
+        for k in filt:
+            tgt[k] = filt[k](tgt[k], now)
+        with sh.lock:
+            sh.tgt, sh.right, sh.left, sh.trigger, sh.frame = tgt, right_det, left_det, trigger_pulled, frame
+    cap.release()
+    sh.stop = True
 
-        # lam muot
-        for k in ('yaw', 'pitch', 'roll', 'tx', 'ty', 'ads', 'lyaw', 'lpitch', 'lroll', 'ltx', 'lty'):
-            st[k] += alpha * (tgt[k] - st[k])
-        st['left'] = left_det
-        st['recoil_pitch'] *= .72; st['recoil_z'] *= .72
-        st['slide'] *= .62; st['shake'] *= .7
-        st['trig'] += .5 * ((1. if trigger_pulled else 0.) - st['trig'])
-        st['t'] = time.time() - t0
+def main():
+    sh = Shared()
+    threading.Thread(target=tracker, args=(sh,), daemon=True).start()
+    st, fx, targets = new_state(), FX(), default_targets()
+    t0 = last = time.time()
+    flash_t = banner_t = hit_t = 0.0
+    POSE_KEYS = ('yaw', 'pitch', 'roll', 'tx', 'ty', 'ads', 'lyaw', 'lpitch', 'lroll', 'ltx', 'lty')
+    RATE = 18.0                                   # toc do bam muc tieu (1/giay), lam muot theo THOI GIAN thuc
 
-        # bia di dong
+    while not sh.stop:
+        now = time.time(); dt = min(.1, max(1e-3, now - last)); last = now
+        f30 = dt * 30.0                           # quy doi ve "so khung hinh 30fps" de hieu ung giu nguyen toc do
+        with sh.lock:
+            tgt, right, left, trig, frame = dict(sh.tgt), sh.right, sh.left, sh.trigger, sh.frame
+        k = 1.0 - math.exp(-RATE * dt)
+        for key in POSE_KEYS:
+            st[key] += k * (tgt[key] - st[key])
+        st['left'] = left
+        st['recoil_pitch'] *= .72 ** f30; st['recoil_z'] *= .72 ** f30
+        st['slide'] *= .62 ** f30; st['shake'] *= .7 ** f30
+        st['trig'] += (1 - .5 ** f30) * ((1. if trig else 0.) - st['trig'])
+        st['t'], st['k'] = now - t0, f30
         for t in targets:
-            t['x'] += t['vx']
+            t['x'] += t['vx'] * f30
             if t['x'] < 60 or t['x'] > VW - 60:
-                t['vx'] *= -1
-            t['pop'] = min(1.0, t.get('pop', 1.0) + .12)
+                t['vx'] *= -1; t['x'] = min(max(t['x'], 60), VW - 60)
+            t['pop'] = min(1.0, t.get('pop', 1.0) + .12 * f30)
+
+        fired = False
+        while not sh.events.empty():
+            sh.events.get()
+            if st['ammo'] > 0:
+                st['ammo'] -= 1; fired = True
+                st['recoil_pitch'], st['recoil_z'], st['slide'], st['shake'] = .16, -.25, 1., 3.5
+                flash_t = .10
 
         gp, mp_pts = compute_points(st)
         aim = (gp['sight'][0], gp['sight'][1] - 8)
-
-        # nap dan: cham day bang dan vao day bang sung
-        if left_det and right_det and mp_pts is not None:
-            if math.hypot(gp['grip_bottom'][0] - mp_pts['top'][0], gp['grip_bottom'][1] - mp_pts['top'][1]) < 60 and st['ammo'] < st['max_ammo']:
-                st['ammo'] = st['max_ammo']; st['reload_banner'] = 25
-
-        if just_fired:
+        if left and right and mp_pts is not None and st['ammo'] < st['max_ammo']:
+            if math.hypot(gp['grip_bottom'][0] - mp_pts['top'][0], gp['grip_bottom'][1] - mp_pts['top'][1]) < 60:
+                st['ammo'] = st['max_ammo']; banner_t = .8
+        if fired:
             fx.spark(gp['muzzle'][0], gp['muzzle'][1], 12, 5, 10, .2)
             fx.smoke(gp['muzzle'][0], gp['muzzle'][1], 3)
             fx.casing(gp['eject'][0], gp['eject'][1])
             for t in targets:
                 if math.hypot(aim[0] - t['x'], aim[1] - t['y']) <= t['r'] + 6:
-                    st['score'] += 10; st['hit_marker'] = 6
+                    st['score'] += 10; hit_t = .2
                     fx.hit(t['x'], t['y'], 10)
                     t['x'] = random.randint(80, VW - 80); t['y'] = random.randint(90, 260)
                     t['vx'] = random.choice([-2.8, -2.2, 2.2, 2.8]); t['pop'] = .2
 
+        st['flash'] = min(3, int(math.ceil(flash_t / .034))) if flash_t > 0 else 0
+        st['reload_banner'] = 1 if banner_t > 0 else 0
+        st['hit_marker'] = 1 if hit_t > 0 else 0
         vr, _ = render_scene(st, targets, fx, gp)
-        st['flash'] = max(0, st['flash'] - 1)
-        st['reload_banner'] = max(0, st['reload_banner'] - 1)
-        st['hit_marker'] = max(0, st['hit_marker'] - 1)
+        flash_t -= dt; banner_t -= dt; hit_t -= dt
 
-        cv2.imshow("1. Camera Hand Tracking", frame)
+        if frame is not None:
+            cv2.putText(frame, "Dan: %d/%d  FPS: %d" % (st['ammo'], st['max_ammo'], int(1 / dt)), (15, 90), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
+            cv2.imshow("1. Camera Hand Tracking", frame)
         cv2.imshow("2. VR View - Gun Simulator", vr)
         if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
-    cap.release()
+            sh.stop = True
     cv2.destroyAllWindows()
 
 if __name__ == '__main__':
