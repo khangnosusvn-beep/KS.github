@@ -530,7 +530,7 @@ def draw_hud(img, st, aim, fx):
     fx.draw_text(img)
 
 # ===================== DUNG CANH =====================
-BASE_PITCH, BASE_YAW = .26, -.14   # goc nhin hoi tu tren xuong de thay thanh truot & than sung
+BASE_PITCH, BASE_YAW = .05, -.14   # goc nhin: giam BASE_PITCH (am hon) = nong sung hap xuong, tang = ngang/ngua len
 def gun_pose(st):
     zoom = 1.0 + st['ads'] * .45
     return dict(yaw=st['yaw'] + BASE_YAW, pitch=st['pitch'] + st['recoil_pitch'] + BASE_PITCH, roll=st['roll'], tx=st['tx'], ty=st['ty'],
